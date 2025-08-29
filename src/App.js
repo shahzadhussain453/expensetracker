@@ -3,6 +3,7 @@ import { useState } from "react";
 import ExpenseForm from "./ExpenseForm";
 import Home from "./Home";
 import About from "./About";
+import LoanCalculator from "./LoanCalculator";
 import "./App.css";
 
 function App() {
@@ -29,6 +30,9 @@ function App() {
           <NavLink to="/expense" className="tab-link">
             Expense Tracker
           </NavLink>
+           <NavLink to="/loancalculator" className="tab-link">
+            Loan Calculator
+          </NavLink>
         </nav>
 
         {/* Routes section with background */}
@@ -37,6 +41,7 @@ function App() {
             <Route path="/" element={<Home />} />
             <Route path="/about" element={<About />} />
             <Route path="/expense" element={<ExpenseForm />} />
+             <Route path="/loancalculator" element={<LoanCalculator />} />
           </Routes>
         </div>
       </div>
