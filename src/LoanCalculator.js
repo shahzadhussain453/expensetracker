@@ -1,196 +1,285 @@
 import React, { useState } from "react";
 
-function Loan() {
-  const [loanAmount, setLoanAmount] = useState("");
+function LoanCalculator() {
+  const [loanAmount, setLoanAmount] = useState(""); // sanctioned loan
   const [interestRate, setInterestRate] = useState("");
   const [tenure, setTenure] = useState("");
-  const [schedule, setSchedule] = useState([]);
+  const [disbursements, setDisbursements] = useState({});
   const [extraPayments, setExtraPayments] = useState({});
+  const [schedule, setSchedule] = useState([]);
+  const [originalTenure, setOriginalTenure] = useState(0);
+  const [newTenure, setNewTenure] = useState(null); // calculated reduced tenure (months)
+  const [calculatedAtLeastOnce, setCalculatedAtLeastOnce] = useState(false);
+  const [error, setError] = useState("");
 
-  const calculateEMI = () => {
-    const principal = parseFloat(loanAmount);
-    const rate = parseFloat(interestRate) / 100 / 12;
-    const n = parseInt(tenure);
-
-    if (!principal || !rate || !n) return;
-
-    const emi =
-      (principal * rate * Math.pow(1 + rate, n)) /
-      (Math.pow(1 + rate, n) - 1);
-
-    let balance = principal;
-    let result = [];
-
-    for (let i = 1; i <= n; i++) {
-      let interest = balance * rate;
-      let principalPaid = emi - interest;
-
-      // Apply extra payment entered for this month
-      let extra = extraPayments[i] ? parseFloat(extraPayments[i]) : 0;
-      principalPaid += extra;
-
-      balance -= principalPaid;
-      if (balance < 0) balance = 0;
-
-      result.push({
-        loanNumber: i,
-        emiAmount: emi.toFixed(2),
-        principalPaid: (emi - interest).toFixed(2),
-        interestPaid: interest.toFixed(2),
-        extraPayment: extra.toFixed(2),
-        balanceRemaining: balance.toFixed(2),
-      });
-
-      if (balance <= 0) break; // Loan finished early if prepaid
-    }
-
-    setSchedule(result);
+  const toNum = (v) => {
+    const n = parseFloat(v);
+    return isNaN(n) ? 0 : n;
   };
 
+  // Called only when user clicks Calculate/Submit
+  const calculateEMI = () => {
+    setSchedule([]);
+    setNewTenure(null);
+    setError("");
+
+    const fullLoan = toNum(loanAmount);
+    const annualRate = toNum(interestRate);
+    const monthlyRate = annualRate / 100 / 12;
+    const n = parseInt(tenure, 10);
+
+    if (!fullLoan || !annualRate || !n) {
+      setError("Please enter Loan Amount, Interest Rate and Tenure (months).");
+      return;
+    }
+
+    // EMI on full sanctioned loan (handle zero-rate)
+    const emi =
+      monthlyRate === 0
+        ? fullLoan / n
+        : (fullLoan * monthlyRate * Math.pow(1 + monthlyRate, n)) /
+          (Math.pow(1 + monthlyRate, n) - 1);
+
+    // Validate disbursements don't exceed sanction
+    const totalDisbursed = Object.values(disbursements).reduce(
+      (acc, v) => acc + toNum(v),
+      0
+    );
+    if (totalDisbursed > fullLoan) {
+      setError("❌ Total disbursements cannot exceed sanctioned loan amount.");
+      return;
+    }
+
+    // Snapshot inputs at calculation time (deterministic)
+    const disbSnap = { ...disbursements };
+    const extraSnap = { ...extraPayments };
+
+    // Determine if any extras exist (we only show tenure banner when extras exist)
+    const extrasPresent = Object.values(extraSnap).some((v) => toNum(v) > 0);
+    // Last month with extra (to compute principal paid up to that point)
+    const extraMonths = Object.keys(extraSnap)
+      .map((k) => parseInt(k, 10))
+      .filter((k) => !isNaN(k) && toNum(extraSnap[k]) > 0);
+    const lastExtraMonth = extraMonths.length > 0 ? Math.max(...extraMonths) : null;
+
+    // Build amortization schedule month-by-month
+    let balance = 0;
+    const rows = [];
+
+    if (totalDisbursed === 0) balance = fullLoan;
+
+    for (let month = 1; month <= n; month++) {
+      const disbThis = toNum(disbSnap[month] || 0);
+      balance += disbThis;
+
+      const interestActual = balance > 0 ? balance * monthlyRate : 0;
+      let principalFromEMI = emi - interestActual;
+      if (principalFromEMI < 0) principalFromEMI = 0;
+      principalFromEMI = Math.min(principalFromEMI, balance);
+
+      const extraRaw = toNum(extraSnap[month] || 0);
+      const extraApplied = Math.min(Math.max(0, balance - principalFromEMI), extraRaw);
+
+      let balanceEnd = balance - principalFromEMI - extraApplied;
+      if (balanceEnd < 0) balanceEnd = 0;
+
+      rows.push({
+        month,
+        disbursed: disbThis,
+        emiAmount: emi,
+        interestPaid: interestActual,
+        principalPaid: principalFromEMI,
+        extraPayment: extraApplied,
+        balanceRemaining: balanceEnd,
+      });
+
+      balance = balanceEnd;
+
+      const futureDisbSum = Object.keys(disbSnap)
+        .map((k) => parseInt(k, 10))
+        .filter((k) => !isNaN(k) && k > month)
+        .reduce((acc, k) => acc + toNum(disbSnap[k]), 0);
+
+      const processedPastLastExtra = !lastExtraMonth || month >= lastExtraMonth;
+      if (balance <= 0 && extrasPresent && futureDisbSum === 0 && processedPastLastExtra) {
+        break;
+      }
+    }
+
+    setSchedule(rows);
+    setOriginalTenure(n);
+    setCalculatedAtLeastOnce(true);
+
+    if (extrasPresent && lastExtraMonth !== null) {
+      let principalPaidSoFar = 0;
+      let extraPaidSoFar = 0;
+      for (let i = 0; i < Math.min(rows.length, lastExtraMonth); i++) {
+        principalPaidSoFar += Number(rows[i].principalPaid);
+        extraPaidSoFar += Number(rows[i].extraPayment);
+      }
+
+      let remainingPrincipal = fullLoan - principalPaidSoFar - extraPaidSoFar;
+      if (remainingPrincipal <= 0) {
+        setNewTenure(0);
+        return;
+      }
+
+      let nNew;
+      if (monthlyRate === 0) {
+        nNew = Math.ceil(remainingPrincipal / emi);
+      } else {
+        const denom = emi - remainingPrincipal * monthlyRate;
+        if (denom <= 0) {
+          nNew = Infinity;
+        } else {
+          const numerator = Math.log(emi / denom);
+          const denominator = Math.log(1 + monthlyRate);
+          nNew = numerator / denominator;
+        }
+      }
+
+      let nNewCeil = isFinite(nNew) ? Math.ceil(nNew) : Number.POSITIVE_INFINITY;
+      if (!isFinite(nNewCeil)) {
+        setNewTenure(null);
+      } else {
+        if (nNewCeil > n) nNewCeil = n;
+        setNewTenure(nNewCeil);
+      }
+    } else {
+      setNewTenure(null);
+    }
+  };
+
+  const handleDisbursementChange = (month, value) => {
+    setDisbursements((prev) => ({ ...prev, [month]: value }));
+  };
   const handleExtraChange = (month, value) => {
-    setExtraPayments({
-      ...extraPayments,
-      [month]: value,
+    setExtraPayments((prev) => ({ ...prev, [month]: value }));
+  };
+  const clearExtra = (month) => {
+    setExtraPayments((prev) => {
+      const copy = { ...prev };
+      delete copy[month];
+      return copy;
     });
   };
 
-  return (
-    <div style={{
-      display: "flex",
-      justifyContent: "center",
-      alignItems: "center",
-      minHeight: "100vh",
-      backgroundColor: "#f4f4f4"
-    }}>
-      <div style={{
-        width: "80%",
-        maxWidth: "1000px",
-        background: "white",
-        borderRadius: "16px",
-        boxShadow: "0px 6px 16px rgba(0,0,0,0.2)",
-        padding: "30px"
-      }}>
-        
-        <h2 style={{ textAlign: "center", marginBottom: "20px", color: "#333" }}>
-          Loan EMI Calculator
-        </h2>
+  const formatMonths = (m) => {
+    if (m === 0) return "0 months";
+    const years = Math.floor(m / 12);
+    const months = m % 12;
+    return `${m} months (${years} years ${months} months)`;
+  };
 
-        {/* Form Section */}
-        <div style={{
-          display: "grid",
-          gridTemplateColumns: "1fr 1fr 1fr auto",
-          gap: "15px",
-          marginBottom: "25px"
-        }}>
-          <input
-            type="number"
-            placeholder="Loan Amount"
-            value={loanAmount}
-            onChange={(e) => setLoanAmount(e.target.value)}
-            style={inputStyle}
-          />
-          <input
-            type="number"
-            placeholder="Interest Rate (%)"
-            value={interestRate}
-            onChange={(e) => setInterestRate(e.target.value)}
-            style={inputStyle}
-          />
-          <input
-            type="number"
-            placeholder="Tenure (months)"
-            value={tenure}
-            onChange={(e) => setTenure(e.target.value)}
-            style={inputStyle}
-          />
-          <button
-            onClick={calculateEMI}
-            style={{
-              background: "#4CAF50",
-              color: "white",
-              padding: "12px 18px",
-              borderRadius: "10px",
-              border: "none",
-              cursor: "pointer",
-              fontWeight: "bold"
-            }}
-          >
-            Calculate
-          </button>
+  // compute totals for summary
+  const originalEMI =
+    schedule.length > 0 ? schedule[0].emiAmount.toFixed(2) : 0;
+  const totalInterestPaid = schedule.reduce((acc, r) => acc + r.interestPaid, 0);
+  const originalInterest =
+    schedule.length > 0 ? originalEMI * originalTenure - loanAmount : 0;
+
+  return (
+    <div style={{ display: "flex", justifyContent: "center", minHeight: "100vh", backgroundColor: "#0e0000ff" }}>
+      <div style={{ width: "95%", maxWidth: 1200, background: "white", borderRadius: 16, boxShadow: "0 6px 16px rgba(0,0,0,0.2)", padding: 20, position: "relative" }}>
+        <div style={{ position: "absolute", top: 10, right: 15, fontWeight: "bold", fontSize: 14, color: "#4CAF50", fontStyle: "italic" }}>
+          Developed by Shahzad 💻
         </div>
 
-        {/* Results Table */}
-        {schedule.length > 0 && (
-          <>
-            <div style={{ maxHeight: "400px", overflowY: "auto" }}>
-              <table style={{ width: "100%", borderCollapse: "collapse" }}>
-                <thead>
-                  <tr style={{ background: "#222", color: "white" }}>
-                    <th style={thStyle}>Loan No.</th>
-                    <th style={thStyle}>EMI Amount</th>
-                    <th style={thStyle}>Principal Paid</th>
-                    <th style={thStyle}>Interest Paid</th>
-                    <th style={thStyle}>Extra Payment</th>
-                    <th style={thStyle}>Remaining Balance</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {schedule.map((row, index) => (
-                    <tr
-                      key={row.loanNumber}
-                      style={{
-                        background: index % 2 === 0 ? "#f9f9f9" : "#e8e8e8",
-                        color: "#333",
-                        textAlign: "center"
-                      }}
-                    >
-                      <td style={tdStyle}>{row.loanNumber}</td>
-                      <td style={tdStyle}>₹{row.emiAmount}</td>
-                      <td style={tdStyle}>₹{row.principalPaid}</td>
-                      <td style={tdStyle}>₹{row.interestPaid}</td>
-                      <td style={tdStyle}>
-                        <input
-                          type="number"
-                          value={extraPayments[row.loanNumber] || ""}
-                          onChange={(e) =>
-                            handleExtraChange(row.loanNumber, e.target.value)
-                          }
-                          style={{ width: "90px", padding: "5px" }}
-                        />
-                      </td>
-                      <td style={tdStyle}>₹{row.balanceRemaining}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+        <h2 style={{ textAlign: "center", marginBottom: 20, color: "#333" }}>Loan EMI Calculator</h2>
 
-            {/* Loan Tenure Reduction Line (only show if extra payment done) */}
-            {Object.values(extraPayments).some((val) => parseFloat(val) > 0) && (
-              <p
-                style={{
-                  marginTop: "20px",
-                  textAlign: "center",
-                  fontWeight: "bold",
-                  color: "green",
-                  background: "#f0fff0",
-                  padding: "12px",
-                  borderRadius: "8px",
-                  boxShadow: "0px 2px 6px rgba(0,0,0,0.1)"
-                }}
-              >
-                🎉 With extra payments, your loan tenure reduced from{" "}
-                <span style={{ color: "#333" }}>
-                  {tenure} months ({Math.floor(tenure / 12)} years {tenure % 12} months)
-                </span>{" "}
-                ➝{" "}
-                <span style={{ color: "#4CAF50" }}>
-                  {schedule.length} months ({Math.floor(schedule.length / 12)} years{" "}
-                  {schedule.length % 12} months)
-                </span>
-              </p>
-            )}
-          </>
+        {/* Inputs */}
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 15, marginBottom: 20 }}>
+          <div style={{ flex: 1, minWidth: "220px" }}>
+            <label>Full Loan Amount (Sanctioned)</label>
+            <input type="number" value={loanAmount} onChange={(e) => setLoanAmount(e.target.value)} style={inputStyle} />
+          </div>
+          <div style={{ flex: 1, minWidth: "220px" }}>
+            <label>Interest Rate (% annually)</label>
+            <input type="number" value={interestRate} onChange={(e) => setInterestRate(e.target.value)} style={inputStyle} />
+          </div>
+          <div style={{ flex: 1, minWidth: "220px" }}>
+            <label>Tenure (months)</label>
+            <input type="number" value={tenure} onChange={(e) => setTenure(e.target.value)} style={inputStyle} />
+          </div>
+          <div style={{ display: "flex", alignItems: "flex-end" }}>
+            <button onClick={calculateEMI} style={{ background: "#4CAF50", color: "white", padding: "12px 18px", borderRadius: 10, border: "none", cursor: "pointer", fontWeight: "bold", height: 45 }}>
+              Calculate
+            </button>
+          </div>
+        </div>
+
+        {error && (
+          <div style={{ background: "#ffdddd", color: "red", padding: 10, borderRadius: 8, marginBottom: 15, fontWeight: "bold" }}>
+            {error}
+          </div>
+        )}
+
+        {/* 📊 Summary Box */}
+        {calculatedAtLeastOnce && (
+          <div style={{ background: "#010508ff", border: "1px solid #ccc", borderRadius: 10, padding: 15, marginBottom: 20, display: "grid", gridTemplateColumns: "1fr 1fr", gap: 15 }}>
+            <div>
+              <strong>Original EMI:</strong> ₹{originalEMI}
+              <br />
+              <strong>Original Tenure:</strong> {formatMonths(originalTenure)}
+              <br />
+              <strong>Total Interest (Original):</strong> ₹{Number(originalInterest).toFixed(2)}
+            </div>
+            <div>
+              {newTenure ? (
+                <>
+                  <strong>New Tenure:</strong> {formatMonths(newTenure)}
+                  <br />
+                  <strong>Total Interest (After Extra):</strong> ₹{totalInterestPaid.toFixed(2)}
+                  <br />
+                  <strong style={{ color: "green" }}>Interest Saved:</strong> ₹{(originalInterest - totalInterestPaid).toFixed(2)}
+                </>
+              ) : (
+                <em>No extra payment made</em>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Table */}
+        {schedule.length > 0 && (
+          <div style={{ maxHeight: 500, overflowY: "auto" }}>
+            <table style={{ width: "100%", borderCollapse: "collapse" }}>
+              <thead style={{ position: "sticky", top: 0, background: "#ddd", color: "#000", zIndex: 1 }}>
+                <tr>
+                  <th style={thStyle}>Month</th>
+                  <th style={thStyle}>Disbursement</th>
+                  <th style={thStyle}>EMI</th>
+                  <th style={thStyle}>Interest</th>
+                  <th style={thStyle}>Principal</th>
+                  <th style={thStyle}>Extra Payment</th>
+                  <th style={thStyle}>Remaining Balance</th>
+                  <th style={thStyle}>Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {schedule.map((r, idx) => (
+                  <tr key={r.month} style={{ background: idx % 2 === 0 ? "#f9f9f9" : "#e8e8e8", textAlign: "center", color: "#000" }}>
+                    <td style={tdStyle}>{r.month}</td>
+                    <td style={tdStyle}>
+                      <input type="number" value={disbursements[r.month] || ""} onChange={(e) => handleDisbursementChange(r.month, e.target.value)} style={{ width: 100, padding: 5, borderRadius: 5 }} />
+                    </td>
+                    <td style={tdStyle}>₹{r.emiAmount.toFixed(2)}</td>
+                    <td style={{ ...tdStyle, color: "red" }}>₹{r.interestPaid.toFixed(2)}</td>
+                    <td style={{ ...tdStyle, color: "green" }}>₹{r.principalPaid.toFixed(2)}</td>
+                    <td style={tdStyle}>
+                      <input type="number" value={extraPayments[r.month] || ""} onChange={(e) => handleExtraChange(r.month, e.target.value)} style={{ width: 100, padding: 5, borderRadius: 5 }} />
+                    </td>
+                    <td style={tdStyle}>₹{r.balanceRemaining.toFixed(2)}</td>
+                    <td style={tdStyle}>
+                      <button onClick={() => clearExtra(r.month)} style={{ background: "red", color: "white", border: "none", borderRadius: 5, padding: "5px 8px", cursor: "pointer" }}>
+                        Clear
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
       </div>
     </div>
@@ -198,21 +287,22 @@ function Loan() {
 }
 
 const inputStyle = {
-  padding: "12px",
-  borderRadius: "10px",
+  padding: 10,
+  borderRadius: 8,
   border: "1px solid #ccc",
-  fontSize: "14px"
+  fontSize: 14,
+  width: "100%",
 };
 
 const thStyle = {
-  padding: "12px",
+  padding: 10,
   borderBottom: "2px solid #444",
-  textAlign: "center"
+  textAlign: "center",
 };
 
 const tdStyle = {
-  padding: "10px",
-  borderBottom: "1px solid #ddd"
+  padding: 8,
+  borderBottom: "1px solid #ddd",
 };
 
-export default Loan;
+export default LoanCalculator;
